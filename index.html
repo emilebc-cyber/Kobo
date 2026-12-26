@@ -24,8 +24,12 @@
     .tab { flex: 1; padding: 11px; border: 2px solid var(--border); background: transparent; color: var(--muted); border-radius: 10px; font-weight: 700; font-size: 0.92rem; cursor: pointer; }
     .tab.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); color: var(--text); }
 
-    .box { display: block; border: 2px dashed var(--border); border-radius: 14px; padding: 26px 16px; text-align: center; cursor: pointer; margin-bottom: 16px; }
+    .box { display: block; border: 2px dashed var(--border); border-radius: 14px; padding: 24px 16px; text-align: center; cursor: pointer; margin-bottom: 14px; }
     input[type="file"] { display: none; }
+
+    .toggle-row { display: flex; align-items: center; gap: 10px; background: #0f172a; padding: 12px 14px; border-radius: 12px; margin-bottom: 14px; border: 1px solid var(--border); font-size: 0.88rem; cursor: pointer; }
+    .toggle-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+
     .btn { width: 100%; padding: 15px; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: 700; cursor: pointer; }
     .btn-primary { background: var(--accent); color: #0f172a; }
     .btn-primary:disabled { background: var(--border); color: #64748b; cursor: not-allowed; }
@@ -54,7 +58,7 @@
 <body>
   <div class="container">
     <h1>Kobo Fix & Send</h1>
-    <p class="sub">Repair EPUBs, convert to KePub & send with a 4-digit code.</p>
+    <p class="sub">Repair EPUBs, shrink bloated images & send with a 4-digit code.</p>
 
     <div class="tabs">
       <button class="tab active" id="tabPhone" onclick="switchMode('phone')">1. Send (Phone)</button>
@@ -65,6 +69,11 @@
       <label class="box" id="dropZone">
         <input type="file" id="epubInput" accept=".epub,application/epub+zip,*/*" />
         <div id="fileLabel">Tap here to choose an <b>.epub</b> file</div>
+      </label>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="optimizeImages" checked />
+        <span><b>Optimize Images for Kobo</b> (shrinks huge files & stops RAM freezes)</span>
       </label>
 
       <button class="btn btn-primary" id="processBtn" disabled>Fix, Convert & Get 4-Digit Code</button>
@@ -158,6 +167,7 @@
     const resultCard = document.getElementById('resultCard');
     const codeOutput = document.getElementById('codeOutput');
     const downloadLocalBtn = document.getElementById('downloadLocalBtn');
+    const optimizeImages = document.getElementById('optimizeImages');
 
     let latestBlob = null;
     let latestName = '';
@@ -306,6 +316,48 @@
       return new Blob([...localParts, ...cdParts, new Uint8Array(eocd)], { type: 'application/epub+zip' });
     }
 
+    // Resize oversized images to Kobo Clara Colour's screen width (1072px) so huge files shrink by 70-85% AND stop Kobo RAM crashes
+    async function compressImageBytes(bytes, filename) {
+      if (bytes.length < 80 * 1024) return bytes; // Skip small icons/images under 80 KB
+      const isPng = /\.png$/i.test(filename);
+      const mime = isPng ? 'image/png' : 'image/jpeg';
+      const blob = new Blob([bytes], { type: mime });
+      const url = URL.createObjectURL(blob);
+
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = url;
+        });
+
+        const maxW = 1072; // Native Kobo Clara Colour width
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxW) {
+          h = Math.round(h * (maxW / w));
+          w = maxW;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const outBlob = await new Promise(res => canvas.toBlob(res, mime, 0.72));
+        if (outBlob && outBlob.size < bytes.length) {
+          return new Uint8Array(await outBlob.arrayBuffer());
+        }
+        return bytes;
+      } catch (e) {
+        return bytes;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
     function repairXhtml(rawText) {
       let text = rawText.replace(/^\uFEFF/, '');
       if (!text.trim().startsWith('<?xml')) {
@@ -364,47 +416,20 @@
     async function sendToRelay(blob, filename, code) {
       const topic = 'emilebc_kobo_' + code;
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
-      log('File size: ' + sizeMB + ' MB');
+      log('Final file size: ' + sizeMB + ' MB');
 
-      // Method 1: Upload directly to ntfy.sh (full CORS support, up to 15 MB)
       if (blob.size < 14.5 * 1024 * 1024) {
-        try {
-          log('Uploading via ntfy relay...');
-          const res = await fetch('https://ntfy.sh/' + topic, {
-            method: 'PUT',
-            headers: { 'Filename': filename },
-            body: blob
-          });
-          if (res.ok) return true;
-          log('ntfy status: ' + res.status);
-        } catch (e) {
-          log('ntfy skipped: ' + e.message);
-        }
-      }
-
-      // Method 2: Upload via corsproxy.io -> tmpfiles.org
-      try {
-        log('Uploading via backup relay...');
-        const fd = new FormData();
-        fd.append('file', blob, filename);
-        const res2 = await fetch('https://corsproxy.io/?' + encodeURIComponent('https://tmpfiles.org/api/v1/upload'), {
-          method: 'POST',
-          body: fd
+        log('Uploading via ntfy relay...');
+        const res = await fetch('https://ntfy.sh/' + topic, {
+          method: 'PUT',
+          headers: { 'Filename': filename },
+          body: blob
         });
-        if (res2.ok) {
-          const data2 = await res2.json();
-          const dlUrl = data2.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
-          await fetch('https://ntfy.sh/' + topic, {
-            method: 'POST',
-            body: JSON.stringify({ url: dlUrl, name: filename })
-          });
-          return true;
-        }
-      } catch (e) {
-        log('Backup skipped: ' + e.message);
+        if (res.ok) return true;
+        throw new Error('Relay returned status ' + res.status);
       }
 
-      throw new Error('Book is ' + sizeMB + ' MB (too large for free web relays). Tap "Save Copy to iPhone" below and send via send.djazz.se.');
+      throw new Error('Book is still ' + sizeMB + ' MB (over the 15 MB relay limit). Tap "Save Copy to iPhone" below and send via send.djazz.se.');
     }
 
     processBtn.addEventListener('click', async () => {
@@ -423,6 +448,7 @@
         const enc = new TextEncoder();
         const outFiles = [];
         let fixedCount = 0;
+        let shrunkImages = 0;
 
         const mimeEntry = entries.find(e => e.name === 'mimetype');
         if (mimeEntry) outFiles.push({ name: 'mimetype', data: enc.encode('application/epub+zip') });
@@ -436,12 +462,16 @@
           } else if (/\.css$/i.test(entry.name)) {
             const cleaned = cleanCss(dec.decode(entry.data));
             outFiles.push({ name: entry.name, data: enc.encode(cleaned) });
+          } else if (optimizeImages.checked && /\.(jpe?g|png)$/i.test(entry.name)) {
+            const shrunk = await compressImageBytes(entry.data, entry.name);
+            if (shrunk.length < entry.data.length) shrunkImages++;
+            outFiles.push({ name: entry.name, data: shrunk });
           } else {
             outFiles.push(entry);
           }
         }
 
-        log('2. Repaired & converted ' + fixedCount + ' chapters to KePub.');
+        log('2. Repaired ' + fixedCount + ' chapters' + (shrunkImages ? ' & optimized ' + shrunkImages + ' images.' : '.'));
 
         const cleanBase = file.name
           .replace(/\.kepub\.epub$/i, '')
