@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kobo Fix & Send</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --accent: #38bdf8;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --success: #22c55e;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
+    .container { width: 100%; max-width: 460px; background: var(--card); padding: 24px; border-radius: 18px; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    p.sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 20px; line-height: 1.45; }
+    .box { display: block; border: 2px dashed #334155; border-radius: 14px; padding: 26px 16px; text-align: center; cursor: pointer; transition: 0.2s; margin-bottom: 16px; }
+    .box:active { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+    input[type="file"] { display: none; }
+    .btn { width: 100%; padding: 15px; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: 700; cursor: pointer; transition: 0.2s; }
+    .btn-primary { background: var(--accent); color: #0f172a; }
+    .btn-primary:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
+    .btn-secondary { background: #334155; color: var(--text); margin-top: 10px; font-size: 0.92rem; padding: 12px; }
+    .result-card { display: none; background: #0f172a; border: 2px solid var(--success); border-radius: 14px; padding: 18px; margin-top: 18px; text-align: center; }
+    .result-title { color: var(--success); font-weight: 700; font-size: 0.95rem; margin-bottom: 8px; }
+    .kobo-url { font-size: 1.15rem; font-weight: 800; color: #ffffff; word-break: break-all; background: #1e293b; padding: 12px; border-radius: 10px; margin: 8px 0; user-select: all; }
+    .hint { font-size: 0.82rem; color: var(--muted); line-height: 1.4; }
+    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 160px; overflow-y: auto; white-space: pre-wrap; display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Kobo Fix & Send</h1>
+    <p class="sub">Repairs broken EPUBs, converts to crash-free <b>.kepub.epub</b>, and creates a 1-hour wireless link for your Kobo.</p>
+
+    <label class="box" id="dropZone">
+      <input type="file" id="epubInput" accept=".epub,application/epub+zip,*/*" />
+      <div id="fileLabel">Tap here to choose an <b>.epub</b> file</div>
+    </label>
+
+    <button class="btn btn-primary" id="processBtn" disabled>Fix, Convert & Create Kobo Link</button>
+
+    <div class="result-card" id="resultCard">
+      <div class="result-title">Ready for your Kobo!</div>
+      <div class="hint">Type this exact link into your Kobo's browser:</div>
+      <div class="kobo-url" id="koboUrlBox"></div>
+      <div class="hint">Auto-deletes in 60 mins. Open this link on your Kobo to download directly into <b>My Books</b>.</div>
+      <button class="btn btn-secondary" id="downloadLocalBtn">Also Save Copy to iPhone</button>
+    </div>
+
+    <div class="log" id="logBox"></div>
+  </div>
+
+  <script>
+    const epubInput = document.getElementById('epubInput');
+    const fileLabel = document.getElementById('fileLabel');
+    const processBtn = document.getElementById('processBtn');
+    const logBox = document.getElementById('logBox');
+    const resultCard = document.getElementById('resultCard');
+    const koboUrlBox = document.getElementById('koboUrlBox');
+    const downloadLocalBtn = document.getElementById('downloadLocalBtn');
+
+    let latestBlob = null;
+    let latestName = '';
+
+    function log(msg) {
+      logBox.style.display = 'block';
+      logBox.textContent += msg + '\n';
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    epubInput.addEventListener('change', () => {
+      if (epubInput.files && epubInput.files.length > 0) {
+        fileLabel.innerHTML = `Selected:<br><b>${epubInput.files[0].name}</b>`;
+        processBtn.disabled = false;
+        resultCard.style.display = 'none';
+      }
+    });
+
+    const crcTable = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c;
+      }
+      return t;
+    })();
+
+    function crc32(buf) {
+      let crc = -1;
+      for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ buf[i]) & 0xFF];
+      return (crc ^ -1) >>> 0;
+    }
+
+    async function pipeStream(data, stream) {
+      const writer = stream.writable.getWriter();
+      writer.write(data);
+      writer.close();
+      const chunks = [];
+      const reader = stream.readable.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+      }
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) { out.set(c, offset); offset += c.length; }
+      return out;
+    }
+
+    async function unzipEpub(arrayBuffer) {
+      const view = new DataView(arrayBuffer);
+      const bytes = new Uint8Array(arrayBuffer);
+      let eocd = -1;
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+        if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd === -1) throw new Error('Invalid EPUB archive.');
+
+      const cdCount = view.getUint16(eocd + 10, true);
+      let cdOffset = view.getUint32(eocd + 16, true);
+      const dec = new TextDecoder();
+      const files = [];
+
+      for (let i = 0; i < cdCount; i++) {
+        if (view.getUint32(cdOffset, true) !== 0x02014b50) break;
+        const method = view.getUint16(cdOffset + 10, true);
+        const compSize = view.getUint32(cdOffset + 20, true);
+        const nameLen = view.getUint16(cdOffset + 28, true);
+        const extraLen = view.getUint16(cdOffset + 30, true);
+        const commentLen = view.getUint16(cdOffset + 32, true);
+        const localOffset = view.getUint32(cdOffset + 42, true);
+        const name = dec.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+
+        const lNameLen = view.getUint16(localOffset + 26, true);
+        const lExtraLen = view.getUint16(localOffset + 28, true);
+        const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+        const compData = bytes.subarray(dataStart, dataStart + compSize);
+
+        if (!name.endsWith('/')) {
+          let rawData;
+          if (method === 0) rawData = compData;
+          else if (method === 8) rawData = await pipeStream(compData, new DecompressionStream('deflate-raw'));
+          else throw new Error(`Unsupported compression method ${method}`);
+          files.push({ name, data: rawData });
+        }
+        cdOffset += 46 + nameLen + extraLen + commentLen;
+      }
+      return files;
+    }
+
+    async function zipEpub(files) {
+      const enc = new TextEncoder();
+      const localParts = [];
+      const cdParts = [];
+      let offset = 0;
+
+      for (const f of files) {
+        const nameBytes = enc.encode(f.name);
+        const isMime = f.name === 'mimetype';
+        const compData = isMime ? f.data : await pipeStream(f.data, new CompressionStream('deflate-raw'));
+        const method = isMime ? 0 : 8;
+        const crc = crc32(f.data);
+
+        const lh = new ArrayBuffer(30);
+        const lv = new DataView(lh);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, compData.length, true);
+        lv.setUint32(22, f.data.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+
+        localParts.push(new Uint8Array(lh), nameBytes, compData);
+
+        const ch = new ArrayBuffer(46);
+        const cv = new DataView(ch);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, compData.length, true);
+        cv.setUint32(24, f.data.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+
+        cdParts.push(new Uint8Array(ch), nameBytes);
+        offset += 30 + nameBytes.length + compData.length;
+      }
+
+      const cdSize = cdParts.reduce((a, b) => a + b.length, 0);
+      const eocd = new ArrayBuffer(22);
+      const ev = new DataView(eocd);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, files.length, true);
+      ev.setUint16(10, files.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+
+      return new Blob([...localParts, ...cdParts, new Uint8Array(eocd)], { type: 'application/epub+zip' });
+    }
+
+    function repairXhtml(rawText) {
+      let text = rawText.replace(/^\uFEFF/, '');
+      if (!text.trim().startsWith('<?xml')) {
+        text = '<?xml version="1.0" encoding="utf-8"?>\n' + text;
+      } else {
+        text = text.replace(/<\?xml[^>]*\?>/i, '<?xml version="1.0" encoding="utf-8"?>');
+      }
+
+      const voidTags = ['br', 'hr', 'img', 'meta', 'link', 'col', 'base', 'area', 'input'];
+      for (const tag of voidTags) {
+        const regex = new RegExp(`<${tag}(\\b[^>]*?)(?<!/)>`, 'gi');
+        text = text.replace(regex, `<${tag}$1 />`);
+      }
+
+      const entities = {
+        '&nbsp;': '&#160;', '&mdash;': '&#8212;', '&ndash;': '&#8211;',
+        '&lsquo;': '&#8216;', '&rsquo;': '&#8217;', '&ldquo;': '&#8220;',
+        '&rdquo;': '&#8221;', '&hellip;': '&#8230;', '&copy;': '&#169;'
+      };
+      for (const [ent, num] of Object.entries(entities)) {
+        text = text.split(ent).join(num);
+      }
+
+      const parser = new DOMParser();
+      let doc = parser.parseFromString(text, 'application/xhtml+xml');
+      if (doc.querySelector('parsererror')) {
+        const htmlDoc = parser.parseFromString(text, 'text/html');
+        text = new XMLSerializer().serializeToString(htmlDoc);
+        doc = parser.parseFromString(text, 'application/xhtml+xml');
+      }
+
+      if (!doc.querySelector('parsererror') && doc.body) {
+        let paraIdx = 1;
+        const blocks = doc.body.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6, blockquote');
+        blocks.forEach(el => {
+          if (!el.querySelector('p, div, blockquote') && el.textContent.trim().length > 0) {
+            const span = doc.createElementNS('http://www.w3.org/1999/xhtml', 'span');
+            span.setAttribute('class', 'koboSpan');
+            span.setAttribute('id', `kobo.${paraIdx}.1`);
+            while (el.firstChild) span.appendChild(el.firstChild);
+            el.appendChild(span);
+            paraIdx++;
+          }
+        });
+        return new XMLSerializer().serializeToString(doc);
+      }
+      return text;
+    }
+
+    function cleanCss(cssText) {
+      return cssText
+        .replace(/position\s*:\s*fixed\s*;?/gi, '')
+        .replace(/overflow\s*:\s*hidden\s*;?/gi, '');
+    }
+
+    async function uploadFile(blob, filename) {
+      // Primary: litterbox.catbox.moe (1-hour temporary host with CORS support)
+      try {
+        const fd1 = new FormData();
+        fd1.append('reqtype', 'fileupload');
+        fd1.append('time', '1h');
+        fd1.append('fileToUpload', blob, filename);
+        const res1 = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
+          method: 'POST',
+          body: fd1
+        });
+        if (res1.ok) {
+          const url1 = (await res1.text()).trim();
+          if (url1.startsWith('https://')) return url1;
+        }
+      } catch (e) {}
+
+      // Fallback: tmpfiles.org
+      const fd2 = new FormData();
+      fd2.append('file', blob, filename);
+      const res2 = await fetch('https://tmpfiles.org/api/v1/upload', {
+        method: 'POST',
+        body: fd2
+      });
+      if (!res2.ok) throw new Error('Both upload servers are busy—try again in a moment.');
+      const data2 = await res2.json();
+      return data2.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
+    }
+
+    processBtn.addEventListener('click', async () => {
+      const file = epubInput.files[0];
+      if (!file) return;
+
+      logBox.textContent = '';
+      resultCard.style.display = 'none';
+      processBtn.disabled = true;
+      log(`1. Opening "${file.name}"...`);
+
+      try {
+        const buf = await file.arrayBuffer();
+        const entries = await unzipEpub(buf);
+        const dec = new TextDecoder();
+        const enc = new TextEncoder();
+        const outFiles = [];
+        let fixedCount = 0;
+
+        const mimeEntry = entries.find(e => e.name === 'mimetype');
+        if (mimeEntry) outFiles.push({ name: 'mimetype', data: enc.encode('application/epub+zip') });
+
+        for (const entry of entries) {
+          if (entry.name === 'mimetype') continue;
+          if (/\.(xhtml|html|htm)$/i.test(entry.name)) {
+            const repaired = repairXhtml(dec.decode(entry.data));
+            outFiles.push({ name: entry.name, data: enc.encode(repaired) });
+            fixedCount++;
+          } else if (/\.css$/i.test(entry.name)) {
+            const cleaned = cleanCss(dec.decode(entry.data));
+            outFiles.push({ name: entry.name, data: enc.encode(cleaned) });
+          } else {
+            outFiles.push(entry);
+          }
+        }
+
+        log(`2. Repaired & converted ${fixedCount} chapters to KePub.`);
+
+        const cleanBase = file.name
+          .replace(/\.kepub\.epub$/i, '')
+          .replace(/\.epub$/i, '')
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .replace(/_+/g, '_')
+          .slice(0, 40);
+
+        latestName = `${cleanBase || 'book'}.kepub.epub`;
+        latestBlob = await zipEpub(outFiles);
+
+        log(`3. Uploading "${latestName}" for Kobo download...`);
+        const directUrl = await uploadFile(latestBlob, latestName);
+
+        koboUrlBox.textContent = directUrl;
+        resultCard.style.display = 'block';
+        log('4. Done! Ready to download on your Kobo.');
+      } catch (err) {
+        log(`Error: ${err.message}`);
+      } finally {
+        processBtn.disabled = false;
+      }
+    });
+
+    downloadLocalBtn.addEventListener('click', () => {
+      if (!latestBlob) return;
+      const url = URL.createObjectURL(latestBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = latestName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+  </script>
+</body>
+</html>
