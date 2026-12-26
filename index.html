@@ -154,8 +154,7 @@
           const b64Parts = new Array(total);
           let done = 0;
 
-          // Fetch in parallel batches of 15 so Kobo downloads in seconds
-          const batchSize = 15;
+          const batchSize = 6;
           for (let start = 0; start < total; start += batchSize) {
             const batch = [];
             for (let i = start; i < Math.min(total, start + batchSize); i++) {
@@ -468,17 +467,35 @@
       return btoa(bin);
     }
 
-    // Send books up to 3.5 MB directly with a 4-digit code via parallel packets!
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    async function postWithRetry(url, bodyText) {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          const res = await fetch(url, { method: 'POST', body: bodyText });
+          if (res.ok) return true;
+          if (res.status === 429) {
+            await sleep(800 * attempt);
+            continue;
+          }
+          throw new Error('HTTP ' + res.status);
+        } catch (err) {
+          if (attempt === 4) throw err;
+          await sleep(600 * attempt);
+        }
+      }
+    }
+
+    // Send books up to 3.5 MB in gentle batches of 4 packets with auto-retry (avoids ntfy.sh rate limits!)
     async function sendToRelay(blob, filename, code) {
       const topic = 'emilebc_kobo_' + code;
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
       log('Final file size: ' + sizeMB + ' MB');
 
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const CHUNK_BYTES = 2800; // ~3.7 KB Base64 (fits cleanly in ntfy.sh 4 KB text messages)
+      const CHUNK_BYTES = 2800;
       const totalChunks = Math.ceil(bytes.length / CHUNK_BYTES);
 
-      // Allow up to ~3.5 MB (1,300 packets sent in fast parallel bursts)
       if (totalChunks > 1300) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -491,7 +508,7 @@
       }
 
       const chunkTopics = new Array(totalChunks);
-      const batchSize = 25; // Send 25 packets concurrently (~2 seconds for a 1.2 MB novel!)
+      const batchSize = 4; // Gentle 4-packet bursts so ntfy.sh never rate-limits
       let sent = 0;
 
       for (let start = 0; start < totalChunks; start += batchSize) {
@@ -501,24 +518,19 @@
             const slice = bytes.subarray(idx * CHUNK_BYTES, Math.min(bytes.length, (idx + 1) * CHUNK_BYTES));
             const b64 = uint8ToBase64(slice);
             const partTopic = topic + '_p' + idx;
-            const res = await fetch('https://ntfy.sh/' + partTopic, {
-              method: 'POST',
-              body: b64
-            });
-            if (!res.ok) throw new Error('Relay packet ' + (idx + 1) + ' failed (status ' + res.status + ').');
+            await postWithRetry('https://ntfy.sh/' + partTopic, b64);
             chunkTopics[idx] = partTopic;
             sent++;
           })(i));
         }
         await Promise.all(batch);
-        log('Uploading to Kobo relay: ' + Math.round((sent / totalChunks) * 100) + '%');
+        if (sent % 20 === 0 || sent === totalChunks) {
+          log('Uploading to Kobo relay: ' + Math.round((sent / totalChunks) * 100) + '%');
+        }
+        await sleep(180);
       }
 
-      const indexRes = await fetch('https://ntfy.sh/' + topic, {
-        method: 'POST',
-        body: JSON.stringify({ chunks: chunkTopics, name: filename })
-      });
-      if (!indexRes.ok) throw new Error('Could not register 4-digit code.');
+      await postWithRetry('https://ntfy.sh/' + topic, JSON.stringify({ chunks: chunkTopics, name: filename }));
       return true;
     }
 
