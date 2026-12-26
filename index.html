@@ -35,16 +35,14 @@
     .result-title { color: var(--success); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }
     .big-code { font-size: 2.8rem; font-weight: 900; letter-spacing: 8px; color: #ffffff; background: #1e293b; padding: 14px 10px 14px 18px; border-radius: 12px; margin: 10px 0; }
     .hint { font-size: 0.84rem; color: var(--muted); line-height: 1.45; }
-    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 150px; overflow-y: auto; white-space: pre-wrap; display: none; }
+    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 170px; overflow-y: auto; white-space: pre-wrap; display: none; }
 
-    /* Kobo E-Ink Friendly Receiver Styles */
     .code-display { width: 100%; font-size: 2.4rem; font-weight: 900; letter-spacing: 10px; text-align: center; padding: 14px; border-radius: 12px; border: 2px solid var(--accent); background: #0f172a; color: #ffffff; margin-bottom: 14px; }
     .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
     .key { padding: 16px 0; font-size: 1.4rem; font-weight: 800; border: 2px solid var(--border); border-radius: 10px; background: #0f172a; color: #ffffff; cursor: pointer; }
     .key:active { background: var(--accent); color: #0f172a; }
     .kobo-status { margin-top: 12px; font-size: 0.95rem; font-weight: 600; text-align: center; min-height: 24px; }
 
-    /* High-contrast E-Ink auto-adjustment for Kobo browser */
     @media (monochrome) {
       :root { --bg: #ffffff; --card: #ffffff; --accent: #000000; --text: #000000; --muted: #222222; --success: #000000; --border: #000000; }
       .container { box-shadow: none; border: 2px solid #000000; }
@@ -63,7 +61,6 @@
       <button class="tab" id="tabKobo" onclick="switchMode('kobo')">2. Receive (Kobo)</button>
     </div>
 
-    <!-- PHONE SENDER VIEW -->
     <div id="phoneView">
       <label class="box" id="dropZone">
         <input type="file" id="epubInput" accept=".epub,application/epub+zip,*/*" />
@@ -75,14 +72,13 @@
       <div class="result-card" id="resultCard">
         <div class="result-title">Your 4-Digit Kobo Code:</div>
         <div class="big-code" id="codeOutput">----</div>
-        <div class="hint">Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code. Valid for 60 mins.</div>
+        <div class="hint">Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code.</div>
         <button class="btn btn-secondary" id="downloadLocalBtn">Save Copy to iPhone</button>
       </div>
 
       <div class="log" id="logBox"></div>
     </div>
 
-    <!-- KOBO RECEIVER VIEW -->
     <div id="koboView" style="display:none;">
       <input type="text" id="codeInput" class="code-display" maxlength="4" placeholder="----" readonly />
       <div class="keypad">
@@ -105,7 +101,6 @@
   </div>
 
   <script>
-    // Auto-detect Kobo E-Reader browser and switch straight to the 4-digit keypad
     if (/Kobo/i.test(navigator.userAgent)) {
       switchMode('kobo');
     }
@@ -117,7 +112,6 @@
       document.getElementById('tabKobo').classList.toggle('active', mode === 'kobo');
     }
 
-    // On-screen keypad logic (so Kobo never needs its buggy system keyboard!)
     const codeInput = document.getElementById('codeInput');
     function pressKey(num) {
       if (codeInput.value.length < 4) codeInput.value += num;
@@ -134,7 +128,6 @@
       }
       status.textContent = 'Looking up code ' + code + '...';
       try {
-        // Fetch latest message for this 4-digit topic via ntfy.sh JSON polling
         const topic = 'emilebc_kobo_' + code;
         const res = await fetch('https://ntfy.sh/' + topic + '/json?poll=1&since=2h');
         if (!res.ok) throw new Error('Could not reach relay server.');
@@ -145,6 +138,11 @@
           return;
         }
         const lastMsg = JSON.parse(lines[lines.length - 1]);
+        if (lastMsg.attachment && lastMsg.attachment.url) {
+          status.textContent = 'Downloading "' + (lastMsg.attachment.name || 'book.kepub.epub') + '"...';
+          window.location.href = lastMsg.attachment.url;
+          return;
+        }
         const payload = JSON.parse(lastMsg.message);
         status.textContent = 'Found "' + payload.name + '"! Starting download...';
         window.location.href = payload.url;
@@ -153,7 +151,6 @@
       }
     }
 
-    // --- PHONE CONVERTER & UPLOADER LOGIC ---
     const epubInput = document.getElementById('epubInput');
     const fileLabel = document.getElementById('fileLabel');
     const processBtn = document.getElementById('processBtn');
@@ -364,31 +361,73 @@
         .replace(/overflow\s*:\s*hidden\s*;?/gi, '');
     }
 
-    async function uploadFile(blob, filename) {
-      try {
-        const fd1 = new FormData();
-        fd1.append('reqtype', 'fileupload');
-        fd1.append('time', '1h');
-        fd1.append('fileToUpload', blob, filename);
-        const res1 = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
-          method: 'POST',
-          body: fd1
-        });
-        if (res1.ok) {
-          const url1 = (await res1.text()).trim();
-          if (url1.startsWith('https://')) return url1;
-        }
-      } catch (e) {}
+    async function sendToRelay(blob, filename, code) {
+      const topic = 'emilebc_kobo_' + code;
+      const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
+      log('File size: ' + sizeMB + ' MB');
 
-      const fd2 = new FormData();
-      fd2.append('file', blob, filename);
-      const res2 = await fetch('https://tmpfiles.org/api/v1/upload', {
-        method: 'POST',
-        body: fd2
-      });
-      if (!res2.ok) throw new Error('Upload servers are busy—try again in a moment.');
-      const data2 = await res2.json();
-      return data2.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
+      // Method 1: Upload directly to ntfy.sh (has full CORS support & hosts files up to 15 MB)
+      if (blob.size < 14.5 * 1024 * 1024) {
+        try {
+          log('Trying primary relay...');
+          const res = await fetch('https://ntfy.sh/' + topic, {
+            method: 'PUT',
+            headers: { 'Filename': filename },
+            body: blob
+          });
+          if (res.ok) return true;
+        } catch (e) {
+          log('Primary relay skipped: ' + e.message);
+        }
+      }
+
+      // Method 2: Upload to bashupload.com (supports CORS & up to 50 GB) + post link to ntfy.sh
+      try {
+        log('Trying secondary relay...');
+        const res2 = await fetch('https://bashupload.com/' + encodeURIComponent(filename), {
+          method: 'PUT',
+          body: blob
+        });
+        if (res2.ok) {
+          const txt = await res2.text();
+          const match = txt.match(/https:\/\/bashupload\.com\/[^\s]+/);
+          if (match) {
+            const dlUrl = match[0] + '?download=1';
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: dlUrl, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e) {
+        log('Secondary relay skipped: ' + e.message);
+      }
+
+      // Method 3: Upload to file.io (CORS enabled) + post link to ntfy.sh
+      try {
+        log('Trying backup relay...');
+        const fd = new FormData();
+        fd.append('file', blob, filename);
+        const res3 = await fetch('https://file.io/?expires=1h', {
+          method: 'POST',
+          body: fd
+        });
+        if (res3.ok) {
+          const data3 = await res3.json();
+          if (data3.link) {
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: data3.link, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e) {
+        log('Backup relay skipped: ' + e.message);
+      }
+
+      throw new Error('Could not upload book (file may be too large or blocked by network). Tap "Save Copy to iPhone" below.');
     }
 
     processBtn.addEventListener('click', async () => {
@@ -437,23 +476,19 @@
         latestName = (cleanBase || 'book') + '.kepub.epub';
         latestBlob = await zipEpub(outFiles);
 
-        log('3. Uploading "' + latestName + '"...');
-        const directUrl = await uploadFile(latestBlob, latestName);
-
-        // Pair a random 4-digit code with the download link via ntfy.sh
         const code = String(Math.floor(1000 + Math.random() * 9000));
-        const topic = 'emilebc_kobo_' + code;
-        const relayRes = await fetch('https://ntfy.sh/' + topic, {
-          method: 'POST',
-          body: JSON.stringify({ url: directUrl, name: latestName })
-        });
-        if (!relayRes.ok) throw new Error('Could not generate 4-digit code.');
+        log('3. Uploading "' + latestName + '"...');
+        await sendToRelay(latestBlob, latestName, code);
 
         codeOutput.textContent = code;
         resultCard.style.display = 'block';
         log('4. Done! Enter code ' + code + ' on your Kobo.');
       } catch (err) {
         log('Error: ' + err.message);
+        if (latestBlob) {
+          resultCard.style.display = 'block';
+          codeOutput.textContent = '----';
+        }
       } finally {
         processBtn.disabled = false;
       }
