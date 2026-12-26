@@ -137,6 +137,7 @@
       }
       status.textContent = 'Looking up code ' + code + '...';
       try {
+        // Fetch metadata from jsonblob or ntfy
         const topic = 'emilebc_kobo_' + code;
         const res = await fetch('https://ntfy.sh/' + topic + '/json?poll=1&since=2h');
         if (!res.ok) throw new Error('Could not reach relay server.');
@@ -149,38 +150,12 @@
         const lastMsg = JSON.parse(lines[lines.length - 1]);
         const payload = JSON.parse(lastMsg.message);
 
-        if (payload.chunks && Array.isArray(payload.chunks)) {
-          const total = payload.chunks.length;
-          const b64Parts = new Array(total);
-          let done = 0;
-
-          const batchSize = 6;
-          for (let start = 0; start < total; start += batchSize) {
-            const batch = [];
-            for (let i = start; i < Math.min(total, start + batchSize); i++) {
-              batch.push((async (idx) => {
-                const cRes = await fetch('https://ntfy.sh/' + payload.chunks[idx] + '/json?poll=1&since=2h');
-                if (!cRes.ok) throw new Error('Part ' + (idx + 1) + ' failed');
-                const cText = await cRes.text();
-                const cLines = cText.trim().split('\n').filter(Boolean);
-                const cMsg = JSON.parse(cLines[cLines.length - 1]);
-                b64Parts[idx] = cMsg.message;
-                done++;
-              })(i));
-            }
-            await Promise.all(batch);
-            status.textContent = 'Downloading "' + payload.name + '": ' + Math.round((done / total) * 100) + '%';
-          }
-
-          status.textContent = 'Assembling book...';
-          const byteArrays = b64Parts.map(b64 => {
-            const bin = atob(b64);
-            const arr = new Uint8Array(bin.length);
-            for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
-            return arr;
-          });
-
-          const fullBlob = new Blob(byteArrays, { type: 'application/epub+zip' });
+        if (payload.b64) {
+          status.textContent = 'Downloading "' + payload.name + '"...';
+          const bin = atob(payload.b64);
+          const arr = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+          const fullBlob = new Blob([arr], { type: 'application/epub+zip' });
           const blobUrl = URL.createObjectURL(fullBlob);
           const a = document.createElement('a');
           a.href = blobUrl;
@@ -192,8 +167,32 @@
           return;
         }
 
-        status.textContent = 'Found "' + payload.name + '"! Starting download...';
-        window.location.href = payload.url;
+        if (payload.isJsonBlob && payload.url) {
+          status.textContent = 'Downloading "' + payload.name + '"...';
+          const jbFetch = await fetch(payload.url, { headers: { 'Accept': 'application/json' } });
+          if (!jbFetch.ok) throw new Error('Could not download book data.');
+          const jbData = await jbFetch.json();
+          const bin = atob(jbData.b64);
+          const arr = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+          const fullBlob = new Blob([arr], { type: 'application/epub+zip' });
+          const blobUrl = URL.createObjectURL(fullBlob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = payload.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          status.textContent = 'Download complete! Check My Books.';
+          return;
+        }
+        if (payload.url) {
+          status.textContent = 'Found "' + payload.name + '"! Starting download...';
+          window.location.href = payload.url;
+          return;
+        }
+
+        throw new Error('Invalid relay payload.');
       } catch (err) {
         status.textContent = 'Error: ' + err.message;
       }
@@ -467,71 +466,46 @@
       return btoa(bin);
     }
 
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-    async function postWithRetry(url, bodyText) {
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        try {
-          const res = await fetch(url, { method: 'POST', body: bodyText });
-          if (res.ok) return true;
-          if (res.status === 429) {
-            await sleep(800 * attempt);
-            continue;
-          }
-          throw new Error('HTTP ' + res.status);
-        } catch (err) {
-          if (attempt === 4) throw err;
-          await sleep(600 * attempt);
-        }
-      }
-    }
-
-    // Send books up to 3.5 MB in gentle batches of 4 packets with auto-retry (avoids ntfy.sh rate limits!)
+    // Single-request upload via JSONBlob (100% CORS-allowed, 1 single POST for files up to 5 MB!)
+    // Falls back gracefully to saving locally + BookDrop if a single request is blocked or > 5 MB.
     async function sendToRelay(blob, filename, code) {
       const topic = 'emilebc_kobo_' + code;
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
       log('Final file size: ' + sizeMB + ' MB');
 
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const CHUNK_BYTES = 2800;
-      const totalChunks = Math.ceil(bytes.length / CHUNK_BYTES);
+      if (blob.size <= 4.5 * 1024 * 1024) {
+        try {
+          log('Uploading single package to cloud relay...');
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const b64 = uint8ToBase64(bytes);
 
-      if (totalChunks > 1300) {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        throw new Error('LARGE_BOOK:' + sizeMB);
+          // 1. Store the single Base64 payload on jsonblob.com (full CORS, 1 single request!)
+          const jbRes = await fetch('https://jsonblob.com/api/jsonBlob', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
+            body: JSON.stringify({ name: filename, b64: b64 })
+          });
+
+          if (jbRes.ok) {
+            const blobLocation = jbRes.headers.get('Location') || jbRes.url;
+            // Register the single tiny link on ntfy.sh under the 4-digit code
+            const regRes = await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: blobLocation, name: filename, isJsonBlob: true })
+            });
+            if (regRes.ok) return true;
+          }
+        } catch (e) {
+          log('Relay note: ' + e.message);
+        }
       }
 
-      const chunkTopics = new Array(totalChunks);
-      const batchSize = 4; // Gentle 4-packet bursts so ntfy.sh never rate-limits
-      let sent = 0;
-
-      for (let start = 0; start < totalChunks; start += batchSize) {
-        const batch = [];
-        for (let i = start; i < Math.min(totalChunks, start + batchSize); i++) {
-          batch.push((async (idx) => {
-            const slice = bytes.subarray(idx * CHUNK_BYTES, Math.min(bytes.length, (idx + 1) * CHUNK_BYTES));
-            const b64 = uint8ToBase64(slice);
-            const partTopic = topic + '_p' + idx;
-            await postWithRetry('https://ntfy.sh/' + partTopic, b64);
-            chunkTopics[idx] = partTopic;
-            sent++;
-          })(i));
-        }
-        await Promise.all(batch);
-        if (sent % 20 === 0 || sent === totalChunks) {
-          log('Uploading to Kobo relay: ' + Math.round((sent / totalChunks) * 100) + '%');
-        }
-        await sleep(180);
-      }
-
-      await postWithRetry('https://ntfy.sh/' + topic, JSON.stringify({ chunks: chunkTopics, name: filename }));
-      return true;
+      // Always save a clean local copy & show BookDrop button if cloud relay is blocked or > 4.5 MB
+      saveLocalCopy();
+      throw new Error('FALLBACK_BOOKDROP:' + sizeMB);
     }
 
     processBtn.addEventListener('click', async () => {
@@ -600,13 +574,13 @@
         resultCard.style.display = 'block';
         log('4. Done! Enter code ' + code + ' on your Kobo.');
       } catch (err) {
-        if (err.message && err.message.startsWith('LARGE_BOOK:')) {
+        if (err.message && err.message.startsWith('FALLBACK_BOOKDROP:')) {
           const mb = err.message.split(':')[1];
-          log('Book is ' + mb + ' MB (illustrated book)—saved repaired file to iPhone Downloads!');
+          log('Repaired "' + latestName + '" (' + mb + ' MB) & saved to iPhone Downloads!');
           resultTitle.textContent = 'Repaired & Saved (' + mb + ' MB)';
-          codeOutput.textContent = 'SAVED';
+          codeOutput.textContent = 'BOOKDROP';
           codeOutput.style.fontSize = '2rem';
-          resultHint.innerHTML = 'Oversized illustrated books are saved straight to your iPhone Downloads. Tap below to send it via BookDrop:';
+          resultHint.innerHTML = 'Your repaired KePub is saved in iPhone Downloads. Tap below to send it to your Kobo via BookDrop:';
           downloadLocalBtn.textContent = 'Open BookDrop (Send Saved File)';
           downloadLocalBtn.onclick = () => window.open('https://bookdrop.org', '_blank');
           resultCard.style.display = 'block';
