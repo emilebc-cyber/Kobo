@@ -316,8 +316,6 @@
       return new Blob([...localParts, ...cdParts, new Uint8Array(eocd)], { type: 'application/epub+zip' });
     }
 
-    // Aggressive E-Ink optimization: resize to 800px wide & convert all images to compact 0.55 quality JPEG
-    // (cuts 25+ MB illustrated books down to ~4-7 MB while keeping text & maps sharp on a 6" Kobo screen)
     async function compressImageBytes(bytes, filename, aggressive) {
       const minSize = aggressive ? 15 * 1024 : 30 * 1024;
       if (bytes.length < minSize) return bytes;
@@ -424,18 +422,69 @@
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
       log('Final file size: ' + sizeMB + ' MB');
 
-      if (blob.size < 14.5 * 1024 * 1024) {
-        log('Uploading via ntfy relay...');
-        const res = await fetch('https://ntfy.sh/' + topic, {
-          method: 'PUT',
-          headers: { 'Filename': filename },
-          body: blob
+      // Method 1: Upload to tmpfiles.org directly (supports CORS & up to 100 MB)
+      try {
+        log('Uploading to relay server...');
+        const fd = new FormData();
+        fd.append('file', blob, filename);
+        const res = await fetch('https://tmpfiles.org/api/v1/upload', {
+          method: 'POST',
+          body: fd
         });
-        if (res.ok) return true;
-        throw new Error('Relay returned status ' + res.status);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.data && data.data.url) {
+            const dlUrl = data.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: dlUrl, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e) {
+        log('Primary upload note: ' + e.message);
       }
 
-      throw new Error('Book is still ' + sizeMB + ' MB (over 15 MB limit). Tap "Save Copy to iPhone" below and drop it into BookDrop.');
+      // Method 2: Upload via ntfy.sh attachment if under 14 MB
+      if (blob.size < 14 * 1024 * 1024) {
+        try {
+          log('Trying secondary relay...');
+          const res2 = await fetch('https://ntfy.sh/' + topic, {
+            method: 'PUT',
+            headers: { 'Filename': filename },
+            body: blob
+          });
+          if (res2.ok) return true;
+        } catch (e2) {
+          log('Secondary note: ' + e2.message);
+        }
+      }
+
+      // Method 3: Upload to uguu.se (CORS enabled, 128 MB limit, 3-hour retention)
+      try {
+        log('Trying backup relay...');
+        const fd3 = new FormData();
+        fd3.append('files[]', blob, filename);
+        const res3 = await fetch('https://uguu.se/upload', {
+          method: 'POST',
+          body: fd3
+        });
+        if (res3.ok) {
+          const data3 = await res3.json();
+          if (data3 && data3.files && data3.files[0] && data3.files[0].url) {
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: data3.files[0].url, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e3) {
+        log('Backup note: ' + e3.message);
+      }
+
+      throw new Error('Upload failed. Tap "Save Copy to iPhone" below and send via BookDrop.');
     }
 
     processBtn.addEventListener('click', async () => {
@@ -456,7 +505,6 @@
         let fixedCount = 0;
         let shrunkImages = 0;
 
-        // If original file is over 15 MB, automatically use extra-strong E-Ink image compression
         const aggressive = file.size > 15 * 1024 * 1024;
 
         const mimeEntry = entries.find(e => e.name === 'mimetype');
