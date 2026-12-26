@@ -37,7 +37,7 @@
 
     .result-card { display: none; background: #0f172a; border: 2px solid var(--success); border-radius: 14px; padding: 18px; margin-top: 18px; text-align: center; }
     .result-title { color: var(--success); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }
-    .big-code { font-size: 2.8rem; font-weight: 900; letter-spacing: 8px; color: #ffffff; background: #1e293b; padding: 14px 10px 14px 18px; border-radius: 12px; margin: 10px 0; }
+    .big-code { font-size: 2.6rem; font-weight: 900; letter-spacing: 6px; color: #ffffff; background: #1e293b; padding: 14px 10px; border-radius: 12px; margin: 10px 0; }
     .hint { font-size: 0.84rem; color: var(--muted); line-height: 1.45; }
     .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; display: none; }
 
@@ -79,9 +79,9 @@
       <button class="btn btn-primary" id="processBtn" disabled>Fix, Convert & Get 4-Digit Code</button>
 
       <div class="result-card" id="resultCard">
-        <div class="result-title">Your 4-Digit Kobo Code:</div>
+        <div class="result-title" id="resultTitle">Your 4-Digit Kobo Code:</div>
         <div class="big-code" id="codeOutput">----</div>
-        <div class="hint">Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code.</div>
+        <div class="hint" id="resultHint">Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code.</div>
         <button class="btn btn-secondary" id="downloadLocalBtn">Save Copy to iPhone</button>
       </div>
 
@@ -150,16 +150,27 @@
         const payload = JSON.parse(lastMsg.message);
 
         if (payload.chunks && Array.isArray(payload.chunks)) {
-          status.textContent = 'Downloading "' + payload.name + '" (' + payload.chunks.length + ' parts)...';
-          const b64Parts = [];
-          for (let i = 0; i < payload.chunks.length; i++) {
-            status.textContent = 'Downloading part ' + (i + 1) + ' of ' + payload.chunks.length + '...';
-            const cRes = await fetch('https://ntfy.sh/' + payload.chunks[i] + '/json?poll=1&since=2h');
-            if (!cRes.ok) throw new Error('Part ' + (i + 1) + ' failed to download.');
-            const cText = await cRes.text();
-            const cLines = cText.trim().split('\n').filter(Boolean);
-            const cMsg = JSON.parse(cLines[cLines.length - 1]);
-            b64Parts.push(cMsg.message);
+          const total = payload.chunks.length;
+          const b64Parts = new Array(total);
+          let done = 0;
+
+          // Fetch in parallel batches of 15 so Kobo downloads in seconds
+          const batchSize = 15;
+          for (let start = 0; start < total; start += batchSize) {
+            const batch = [];
+            for (let i = start; i < Math.min(total, start + batchSize); i++) {
+              batch.push((async (idx) => {
+                const cRes = await fetch('https://ntfy.sh/' + payload.chunks[idx] + '/json?poll=1&since=2h');
+                if (!cRes.ok) throw new Error('Part ' + (idx + 1) + ' failed');
+                const cText = await cRes.text();
+                const cLines = cText.trim().split('\n').filter(Boolean);
+                const cMsg = JSON.parse(cLines[cLines.length - 1]);
+                b64Parts[idx] = cMsg.message;
+                done++;
+              })(i));
+            }
+            await Promise.all(batch);
+            status.textContent = 'Downloading "' + payload.name + '": ' + Math.round((done / total) * 100) + '%';
           }
 
           status.textContent = 'Assembling book...';
@@ -194,6 +205,8 @@
     const processBtn = document.getElementById('processBtn');
     const logBox = document.getElementById('logBox');
     const resultCard = document.getElementById('resultCard');
+    const resultTitle = document.getElementById('resultTitle');
+    const resultHint = document.getElementById('resultHint');
     const codeOutput = document.getElementById('codeOutput');
     const downloadLocalBtn = document.getElementById('downloadLocalBtn');
     const optimizeImages = document.getElementById('optimizeImages');
@@ -346,7 +359,7 @@
     }
 
     async function compressImageBytes(bytes, filename, aggressive) {
-      const minSize = aggressive ? 15 * 1024 : 30 * 1024;
+      const minSize = aggressive ? 15 * 1024 : 25 * 1024;
       if (bytes.length < minSize) return bytes;
 
       const isPng = /\.png$/i.test(filename);
@@ -362,8 +375,8 @@
           el.src = url;
         });
 
-        const maxW = aggressive ? 760 : 900;
-        const quality = aggressive ? 0.45 : 0.60;
+        const maxW = aggressive ? 760 : 850;
+        const quality = aggressive ? 0.45 : 0.55;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (w > maxW) {
@@ -455,20 +468,18 @@
       return btoa(bin);
     }
 
-    // Send as small 2 KB text messages (ntfy.sh blocks binary PUT from browsers, but allows plain-text POST up to 4 KB!)
+    // Send books up to 3.5 MB directly with a 4-digit code via parallel packets!
     async function sendToRelay(blob, filename, code) {
       const topic = 'emilebc_kobo_' + code;
-      const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
+      const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
       log('Final file size: ' + sizeMB + ' MB');
 
-      // Use ntfy.sh's official CORS-allowed text POST in 2.5 KB chunks for books under 3 MB,
-      // OR open a 1-tap BookDrop handoff when over 3 MB so you never hit a browser CORS block!
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const CHUNK_BYTES = 2400; // ~3.2 KB Base64 (safely under ntfy.sh's 4096-byte text message limit)
+      const CHUNK_BYTES = 2800; // ~3.7 KB Base64 (fits cleanly in ntfy.sh 4 KB text messages)
       const totalChunks = Math.ceil(bytes.length / CHUNK_BYTES);
 
-      if (totalChunks > 60) {
-        // Save the fixed file to iPhone & launch BookDrop directly (BookDrop accepts up to 50 MB!)
+      // Allow up to ~3.5 MB (1,300 packets sent in fast parallel bursts)
+      if (totalChunks > 1300) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -476,23 +487,31 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-        throw new Error('Repaired "' + filename + '" (' + sizeMB + ' MB) & saved to your iPhone Downloads! Tap "Open BookDrop" below to send it (up to 50 MB).');
+        throw new Error('LARGE_BOOK:' + sizeMB);
       }
 
-      const chunkTopics = [];
-      for (let i = 0; i < totalChunks; i++) {
-        const slice = bytes.subarray(i * CHUNK_BYTES, Math.min(bytes.length, (i + 1) * CHUNK_BYTES));
-        const b64 = uint8ToBase64(slice);
-        const partTopic = topic + '_p' + i;
-        if (i % 10 === 0 || i === totalChunks - 1) {
-          log('Sending packet ' + (i + 1) + ' of ' + totalChunks + '...');
+      const chunkTopics = new Array(totalChunks);
+      const batchSize = 25; // Send 25 packets concurrently (~2 seconds for a 1.2 MB novel!)
+      let sent = 0;
+
+      for (let start = 0; start < totalChunks; start += batchSize) {
+        const batch = [];
+        for (let i = start; i < Math.min(totalChunks, start + batchSize); i++) {
+          batch.push((async (idx) => {
+            const slice = bytes.subarray(idx * CHUNK_BYTES, Math.min(bytes.length, (idx + 1) * CHUNK_BYTES));
+            const b64 = uint8ToBase64(slice);
+            const partTopic = topic + '_p' + idx;
+            const res = await fetch('https://ntfy.sh/' + partTopic, {
+              method: 'POST',
+              body: b64
+            });
+            if (!res.ok) throw new Error('Relay packet ' + (idx + 1) + ' failed (status ' + res.status + ').');
+            chunkTopics[idx] = partTopic;
+            sent++;
+          })(i));
         }
-        const res = await fetch('https://ntfy.sh/' + partTopic, {
-          method: 'POST',
-          body: b64
-        });
-        if (!res.ok) throw new Error('Relay packet ' + (i + 1) + ' failed (status ' + res.status + ').');
-        chunkTopics.push(partTopic);
+        await Promise.all(batch);
+        log('Uploading to Kobo relay: ' + Math.round((sent / totalChunks) * 100) + '%');
       }
 
       const indexRes = await fetch('https://ntfy.sh/' + topic, {
@@ -521,7 +540,7 @@
         let fixedCount = 0;
         let shrunkImages = 0;
 
-        const aggressive = file.size > 15 * 1024 * 1024;
+        const aggressive = file.size > 12 * 1024 * 1024;
 
         const mimeEntry = entries.find(e => e.name === 'mimetype');
         if (mimeEntry) outFiles.push({ name: 'mimetype', data: enc.encode('application/epub+zip') });
@@ -560,23 +579,34 @@
         log('3. Preparing "' + latestName + '"...');
         await sendToRelay(latestBlob, latestName, code);
 
+        resultTitle.textContent = 'Your 4-Digit Kobo Code:';
         codeOutput.textContent = code;
+        codeOutput.style.fontSize = '2.8rem';
+        resultHint.innerHTML = 'Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code.';
+        downloadLocalBtn.textContent = 'Save Copy to iPhone';
+        downloadLocalBtn.onclick = saveLocalCopy;
         resultCard.style.display = 'block';
         log('4. Done! Enter code ' + code + ' on your Kobo.');
       } catch (err) {
-        log(err.message);
-        if (latestBlob) {
-          resultCard.style.display = 'block';
-          codeOutput.textContent = 'BOOKDROP';
+        if (err.message && err.message.startsWith('LARGE_BOOK:')) {
+          const mb = err.message.split(':')[1];
+          log('Book is ' + mb + ' MB (illustrated book)—saved repaired file to iPhone Downloads!');
+          resultTitle.textContent = 'Repaired & Saved (' + mb + ' MB)';
+          codeOutput.textContent = 'SAVED';
+          codeOutput.style.fontSize = '2rem';
+          resultHint.innerHTML = 'Oversized illustrated books are saved straight to your iPhone Downloads. Tap below to send it via BookDrop:';
           downloadLocalBtn.textContent = 'Open BookDrop (Send Saved File)';
           downloadLocalBtn.onclick = () => window.open('https://bookdrop.org', '_blank');
+          resultCard.style.display = 'block';
+        } else {
+          log('Error: ' + err.message);
         }
       } finally {
         processBtn.disabled = false;
       }
     });
 
-    downloadLocalBtn.addEventListener('click', () => {
+    function saveLocalCopy() {
       if (!latestBlob) return;
       const url = URL.createObjectURL(latestBlob);
       const a = document.createElement('a');
@@ -585,7 +615,8 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-    });
+    }
+    downloadLocalBtn.onclick = saveLocalCopy;
   </script>
 </body>
 </html>
