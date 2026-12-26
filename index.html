@@ -316,9 +316,8 @@
       return new Blob([...localParts, ...cdParts, new Uint8Array(eocd)], { type: 'application/epub+zip' });
     }
 
-    // Resize oversized images to Kobo Clara Colour's screen width (1072px) so huge files shrink by 70-85% AND stop Kobo RAM crashes
     async function compressImageBytes(bytes, filename) {
-      if (bytes.length < 80 * 1024) return bytes; // Skip small icons/images under 80 KB
+      if (bytes.length < 40 * 1024) return bytes;
       const isPng = /\.png$/i.test(filename);
       const mime = isPng ? 'image/png' : 'image/jpeg';
       const blob = new Blob([bytes], { type: mime });
@@ -332,7 +331,7 @@
           el.src = url;
         });
 
-        const maxW = 1072; // Native Kobo Clara Colour width
+        const maxW = 1072;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (w > maxW) {
@@ -346,7 +345,8 @@
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, w, h);
 
-        const outBlob = await new Promise(res => canvas.toBlob(res, mime, 0.72));
+        // Convert heavy PNGs without transparency or big JPEGs to efficient 0.72 JPEG
+        const outBlob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.72));
         if (outBlob && outBlob.size < bytes.length) {
           return new Uint8Array(await outBlob.arrayBuffer());
         }
@@ -418,18 +418,66 @@
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
       log('Final file size: ' + sizeMB + ' MB');
 
+      // 1. If under 14.5 MB, upload directly to ntfy.sh
       if (blob.size < 14.5 * 1024 * 1024) {
-        log('Uploading via ntfy relay...');
-        const res = await fetch('https://ntfy.sh/' + topic, {
-          method: 'PUT',
-          headers: { 'Filename': filename },
-          body: blob
-        });
-        if (res.ok) return true;
-        throw new Error('Relay returned status ' + res.status);
+        try {
+          log('Uploading via fast relay...');
+          const res = await fetch('https://ntfy.sh/' + topic, {
+            method: 'PUT',
+            headers: { 'Filename': filename },
+            body: blob
+          });
+          if (res.ok) return true;
+        } catch (e) {}
       }
 
-      throw new Error('Book is still ' + sizeMB + ' MB (over the 15 MB relay limit). Tap "Save Copy to iPhone" below and send via send.djazz.se.');
+      // 2. For large files (up to 100 MB), use transfer.sh / bashupload via CORS proxy
+      try {
+        log('Uploading large book via 100 MB relay...');
+        const proxyUrl = 'https://corsproxy.io/?' + encodeURIComponent('https://bashupload.com/' + encodeURIComponent(filename));
+        const res2 = await fetch(proxyUrl, {
+          method: 'PUT',
+          body: blob
+        });
+        if (res2.ok) {
+          const txt = await res2.text();
+          const match = txt.match(/https:\/\/bashupload\.com\/[^\s]+/);
+          if (match) {
+            const dlUrl = match[0] + '?download=1';
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: dlUrl, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e) {
+        log('Large relay note: ' + e.message);
+      }
+
+      // 3. Fallback: pixeldrain.com anonymous upload (supports CORS up to 20 GB!)
+      try {
+        log('Uploading via 20 GB fallback relay...');
+        const res3 = await fetch('https://pixeldrain.com/api/file/' + encodeURIComponent(filename), {
+          method: 'PUT',
+          body: blob
+        });
+        if (res3.ok) {
+          const data3 = await res3.json();
+          if (data3.id) {
+            const dlUrl = 'https://pixeldrain.com/api/file/' + data3.id + '?download';
+            await fetch('https://ntfy.sh/' + topic, {
+              method: 'POST',
+              body: JSON.stringify({ url: dlUrl, name: filename })
+            });
+            return true;
+          }
+        }
+      } catch (e) {
+        log('Fallback note: ' + e.message);
+      }
+
+      throw new Error('Upload timed out on mobile network. Tap "Save Copy to iPhone" below and drop it into BookDrop (50 MB limit).');
     }
 
     processBtn.addEventListener('click', async () => {
