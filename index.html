@@ -12,56 +12,154 @@
       --text: #f8fafc;
       --muted: #94a3b8;
       --success: #22c55e;
+      --border: #334155;
     }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
-    .container { width: 100%; max-width: 460px; background: var(--card); padding: 24px; border-radius: 18px; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
-    h1 { font-size: 1.4rem; margin: 0 0 6px; }
-    p.sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 20px; line-height: 1.45; }
-    .box { display: block; border: 2px dashed #334155; border-radius: 14px; padding: 26px 16px; text-align: center; cursor: pointer; transition: 0.2s; margin-bottom: 16px; }
-    .box:active { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
+    .container { width: 100%; max-width: 460px; background: var(--card); padding: 22px; border-radius: 18px; box-shadow: 0 12px 30px rgba(0,0,0,0.45); }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; text-align: center; }
+    p.sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 18px; line-height: 1.45; text-align: center; }
+
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+    .tab { flex: 1; padding: 11px; border: 2px solid var(--border); background: transparent; color: var(--muted); border-radius: 10px; font-weight: 700; font-size: 0.92rem; cursor: pointer; }
+    .tab.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); color: var(--text); }
+
+    .box { display: block; border: 2px dashed var(--border); border-radius: 14px; padding: 26px 16px; text-align: center; cursor: pointer; margin-bottom: 16px; }
     input[type="file"] { display: none; }
-    .btn { width: 100%; padding: 15px; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: 700; cursor: pointer; transition: 0.2s; }
+    .btn { width: 100%; padding: 15px; border: none; border-radius: 12px; font-size: 1.05rem; font-weight: 700; cursor: pointer; }
     .btn-primary { background: var(--accent); color: #0f172a; }
-    .btn-primary:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
-    .btn-secondary { background: #334155; color: var(--text); margin-top: 10px; font-size: 0.92rem; padding: 12px; }
+    .btn-primary:disabled { background: var(--border); color: #64748b; cursor: not-allowed; }
+    .btn-secondary { background: var(--border); color: var(--text); margin-top: 10px; font-size: 0.92rem; padding: 12px; }
+
     .result-card { display: none; background: #0f172a; border: 2px solid var(--success); border-radius: 14px; padding: 18px; margin-top: 18px; text-align: center; }
-    .result-title { color: var(--success); font-weight: 700; font-size: 0.95rem; margin-bottom: 8px; }
-    .kobo-url { font-size: 1.15rem; font-weight: 800; color: #ffffff; word-break: break-all; background: #1e293b; padding: 12px; border-radius: 10px; margin: 8px 0; user-select: all; }
-    .hint { font-size: 0.82rem; color: var(--muted); line-height: 1.4; }
-    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 160px; overflow-y: auto; white-space: pre-wrap; display: none; }
+    .result-title { color: var(--success); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }
+    .big-code { font-size: 2.8rem; font-weight: 900; letter-spacing: 8px; color: #ffffff; background: #1e293b; padding: 14px 10px 14px 18px; border-radius: 12px; margin: 10px 0; }
+    .hint { font-size: 0.84rem; color: var(--muted); line-height: 1.45; }
+    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 150px; overflow-y: auto; white-space: pre-wrap; display: none; }
+
+    /* Kobo E-Ink Friendly Receiver Styles */
+    .code-display { width: 100%; font-size: 2.4rem; font-weight: 900; letter-spacing: 10px; text-align: center; padding: 14px; border-radius: 12px; border: 2px solid var(--accent); background: #0f172a; color: #ffffff; margin-bottom: 14px; }
+    .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+    .key { padding: 16px 0; font-size: 1.4rem; font-weight: 800; border: 2px solid var(--border); border-radius: 10px; background: #0f172a; color: #ffffff; cursor: pointer; }
+    .key:active { background: var(--accent); color: #0f172a; }
+    .kobo-status { margin-top: 12px; font-size: 0.95rem; font-weight: 600; text-align: center; min-height: 24px; }
+
+    /* High-contrast E-Ink auto-adjustment for Kobo browser */
+    @media (monochrome) {
+      :root { --bg: #ffffff; --card: #ffffff; --accent: #000000; --text: #000000; --muted: #222222; --success: #000000; --border: #000000; }
+      .container { box-shadow: none; border: 2px solid #000000; }
+      .btn-primary { background: #000000; color: #ffffff; }
+      .code-display, .key, .big-code { background: #ffffff; color: #000000; border: 2px solid #000000; }
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <h1>Kobo Fix & Send</h1>
-    <p class="sub">Repairs broken EPUBs, converts to crash-free <b>.kepub.epub</b>, and creates a 1-hour wireless link for your Kobo.</p>
+    <p class="sub">Repair EPUBs, convert to KePub & send with a 4-digit code.</p>
 
-    <label class="box" id="dropZone">
-      <input type="file" id="epubInput" accept=".epub,application/epub+zip,*/*" />
-      <div id="fileLabel">Tap here to choose an <b>.epub</b> file</div>
-    </label>
-
-    <button class="btn btn-primary" id="processBtn" disabled>Fix, Convert & Create Kobo Link</button>
-
-    <div class="result-card" id="resultCard">
-      <div class="result-title">Ready for your Kobo!</div>
-      <div class="hint">Type this exact link into your Kobo's browser:</div>
-      <div class="kobo-url" id="koboUrlBox"></div>
-      <div class="hint">Auto-deletes in 60 mins. Open this link on your Kobo to download directly into <b>My Books</b>.</div>
-      <button class="btn btn-secondary" id="downloadLocalBtn">Also Save Copy to iPhone</button>
+    <div class="tabs">
+      <button class="tab active" id="tabPhone" onclick="switchMode('phone')">1. Send (Phone)</button>
+      <button class="tab" id="tabKobo" onclick="switchMode('kobo')">2. Receive (Kobo)</button>
     </div>
 
-    <div class="log" id="logBox"></div>
+    <!-- PHONE SENDER VIEW -->
+    <div id="phoneView">
+      <label class="box" id="dropZone">
+        <input type="file" id="epubInput" accept=".epub,application/epub+zip,*/*" />
+        <div id="fileLabel">Tap here to choose an <b>.epub</b> file</div>
+      </label>
+
+      <button class="btn btn-primary" id="processBtn" disabled>Fix, Convert & Get 4-Digit Code</button>
+
+      <div class="result-card" id="resultCard">
+        <div class="result-title">Your 4-Digit Kobo Code:</div>
+        <div class="big-code" id="codeOutput">----</div>
+        <div class="hint">Open <b>emilebc-cyber.github.io/Kobo/</b> on your Kobo, tap <b>Receive (Kobo)</b>, and enter this code. Valid for 60 mins.</div>
+        <button class="btn btn-secondary" id="downloadLocalBtn">Save Copy to iPhone</button>
+      </div>
+
+      <div class="log" id="logBox"></div>
+    </div>
+
+    <!-- KOBO RECEIVER VIEW -->
+    <div id="koboView" style="display:none;">
+      <input type="text" id="codeInput" class="code-display" maxlength="4" placeholder="----" readonly />
+      <div class="keypad">
+        <button class="key" onclick="pressKey('1')">1</button>
+        <button class="key" onclick="pressKey('2')">2</button>
+        <button class="key" onclick="pressKey('3')">3</button>
+        <button class="key" onclick="pressKey('4')">4</button>
+        <button class="key" onclick="pressKey('5')">5</button>
+        <button class="key" onclick="pressKey('6')">6</button>
+        <button class="key" onclick="pressKey('7')">7</button>
+        <button class="key" onclick="pressKey('8')">8</button>
+        <button class="key" onclick="pressKey('9')">9</button>
+        <button class="key" onclick="clearCode()">Clear</button>
+        <button class="key" onclick="pressKey('0')">0</button>
+        <button class="key" onclick="backspaceCode()">&#9003;</button>
+      </div>
+      <button class="btn btn-primary" id="fetchBtn" onclick="fetchBook()">Download Book to Kobo</button>
+      <div class="kobo-status" id="koboStatus"></div>
+    </div>
   </div>
 
   <script>
+    // Auto-detect Kobo E-Reader browser and switch straight to the 4-digit keypad
+    if (/Kobo/i.test(navigator.userAgent)) {
+      switchMode('kobo');
+    }
+
+    function switchMode(mode) {
+      document.getElementById('phoneView').style.display = mode === 'phone' ? 'block' : 'none';
+      document.getElementById('koboView').style.display = mode === 'kobo' ? 'block' : 'none';
+      document.getElementById('tabPhone').classList.toggle('active', mode === 'phone');
+      document.getElementById('tabKobo').classList.toggle('active', mode === 'kobo');
+    }
+
+    // On-screen keypad logic (so Kobo never needs its buggy system keyboard!)
+    const codeInput = document.getElementById('codeInput');
+    function pressKey(num) {
+      if (codeInput.value.length < 4) codeInput.value += num;
+    }
+    function clearCode() { codeInput.value = ''; }
+    function backspaceCode() { codeInput.value = codeInput.value.slice(0, -1); }
+
+    async function fetchBook() {
+      const code = codeInput.value.trim();
+      const status = document.getElementById('koboStatus');
+      if (code.length !== 4) {
+        status.textContent = 'Please enter all 4 digits first.';
+        return;
+      }
+      status.textContent = 'Looking up code ' + code + '...';
+      try {
+        // Fetch latest message for this 4-digit topic via ntfy.sh JSON polling
+        const topic = 'emilebc_kobo_' + code;
+        const res = await fetch('https://ntfy.sh/' + topic + '/json?poll=1&since=2h');
+        if (!res.ok) throw new Error('Could not reach relay server.');
+        const text = await res.text();
+        const lines = text.trim().split('\n').filter(Boolean);
+        if (!lines.length) {
+          status.textContent = 'Code not found or expired. Check the digits and try again.';
+          return;
+        }
+        const lastMsg = JSON.parse(lines[lines.length - 1]);
+        const payload = JSON.parse(lastMsg.message);
+        status.textContent = 'Found "' + payload.name + '"! Starting download...';
+        window.location.href = payload.url;
+      } catch (err) {
+        status.textContent = 'Error: ' + err.message;
+      }
+    }
+
+    // --- PHONE CONVERTER & UPLOADER LOGIC ---
     const epubInput = document.getElementById('epubInput');
     const fileLabel = document.getElementById('fileLabel');
     const processBtn = document.getElementById('processBtn');
     const logBox = document.getElementById('logBox');
     const resultCard = document.getElementById('resultCard');
-    const koboUrlBox = document.getElementById('koboUrlBox');
+    const codeOutput = document.getElementById('codeOutput');
     const downloadLocalBtn = document.getElementById('downloadLocalBtn');
 
     let latestBlob = null;
@@ -75,7 +173,7 @@
 
     epubInput.addEventListener('change', () => {
       if (epubInput.files && epubInput.files.length > 0) {
-        fileLabel.innerHTML = `Selected:<br><b>${epubInput.files[0].name}</b>`;
+        fileLabel.innerHTML = 'Selected:<br><b>' + epubInput.files[0].name + '</b>';
         processBtn.disabled = false;
         resultCard.style.display = 'none';
       }
@@ -148,7 +246,7 @@
           let rawData;
           if (method === 0) rawData = compData;
           else if (method === 8) rawData = await pipeStream(compData, new DecompressionStream('deflate-raw'));
-          else throw new Error(`Unsupported compression method ${method}`);
+          else throw new Error('Unsupported compression method ' + method);
           files.push({ name, data: rawData });
         }
         cdOffset += 46 + nameLen + extraLen + commentLen;
@@ -221,8 +319,8 @@
 
       const voidTags = ['br', 'hr', 'img', 'meta', 'link', 'col', 'base', 'area', 'input'];
       for (const tag of voidTags) {
-        const regex = new RegExp(`<${tag}(\\b[^>]*?)(?<!/)>`, 'gi');
-        text = text.replace(regex, `<${tag}$1 />`);
+        const regex = new RegExp('<' + tag + '(\\b[^>]*?)(?<!/)>', 'gi');
+        text = text.replace(regex, '<' + tag + '$1 />');
       }
 
       const entities = {
@@ -249,7 +347,7 @@
           if (!el.querySelector('p, div, blockquote') && el.textContent.trim().length > 0) {
             const span = doc.createElementNS('http://www.w3.org/1999/xhtml', 'span');
             span.setAttribute('class', 'koboSpan');
-            span.setAttribute('id', `kobo.${paraIdx}.1`);
+            span.setAttribute('id', 'kobo.' + paraIdx + '.1');
             while (el.firstChild) span.appendChild(el.firstChild);
             el.appendChild(span);
             paraIdx++;
@@ -267,7 +365,6 @@
     }
 
     async function uploadFile(blob, filename) {
-      // Primary: litterbox.catbox.moe (1-hour temporary host with CORS support)
       try {
         const fd1 = new FormData();
         fd1.append('reqtype', 'fileupload');
@@ -283,14 +380,13 @@
         }
       } catch (e) {}
 
-      // Fallback: tmpfiles.org
       const fd2 = new FormData();
       fd2.append('file', blob, filename);
       const res2 = await fetch('https://tmpfiles.org/api/v1/upload', {
         method: 'POST',
         body: fd2
       });
-      if (!res2.ok) throw new Error('Both upload servers are busy—try again in a moment.');
+      if (!res2.ok) throw new Error('Upload servers are busy—try again in a moment.');
       const data2 = await res2.json();
       return data2.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
     }
@@ -302,7 +398,7 @@
       logBox.textContent = '';
       resultCard.style.display = 'none';
       processBtn.disabled = true;
-      log(`1. Opening "${file.name}"...`);
+      log('1. Opening "' + file.name + '"...');
 
       try {
         const buf = await file.arrayBuffer();
@@ -329,7 +425,7 @@
           }
         }
 
-        log(`2. Repaired & converted ${fixedCount} chapters to KePub.`);
+        log('2. Repaired & converted ' + fixedCount + ' chapters to KePub.');
 
         const cleanBase = file.name
           .replace(/\.kepub\.epub$/i, '')
@@ -338,17 +434,26 @@
           .replace(/_+/g, '_')
           .slice(0, 40);
 
-        latestName = `${cleanBase || 'book'}.kepub.epub`;
+        latestName = (cleanBase || 'book') + '.kepub.epub';
         latestBlob = await zipEpub(outFiles);
 
-        log(`3. Uploading "${latestName}" for Kobo download...`);
+        log('3. Uploading "' + latestName + '"...');
         const directUrl = await uploadFile(latestBlob, latestName);
 
-        koboUrlBox.textContent = directUrl;
+        // Pair a random 4-digit code with the download link via ntfy.sh
+        const code = String(Math.floor(1000 + Math.random() * 9000));
+        const topic = 'emilebc_kobo_' + code;
+        const relayRes = await fetch('https://ntfy.sh/' + topic, {
+          method: 'POST',
+          body: JSON.stringify({ url: directUrl, name: latestName })
+        });
+        if (!relayRes.ok) throw new Error('Could not generate 4-digit code.');
+
+        codeOutput.textContent = code;
         resultCard.style.display = 'block';
-        log('4. Done! Ready to download on your Kobo.');
+        log('4. Done! Enter code ' + code + ' on your Kobo.');
       } catch (err) {
-        log(`Error: ${err.message}`);
+        log('Error: ' + err.message);
       } finally {
         processBtn.disabled = false;
       }
