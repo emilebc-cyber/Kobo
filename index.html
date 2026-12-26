@@ -35,7 +35,7 @@
     .result-title { color: var(--success); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }
     .big-code { font-size: 2.8rem; font-weight: 900; letter-spacing: 8px; color: #ffffff; background: #1e293b; padding: 14px 10px 14px 18px; border-radius: 12px; margin: 10px 0; }
     .hint { font-size: 0.84rem; color: var(--muted); line-height: 1.45; }
-    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 170px; overflow-y: auto; white-space: pre-wrap; display: none; }
+    .log { background: #0f172a; border-radius: 10px; padding: 12px; font-size: 0.8rem; color: #cbd5e1; margin-top: 14px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; display: none; }
 
     .code-display { width: 100%; font-size: 2.4rem; font-weight: 900; letter-spacing: 10px; text-align: center; padding: 14px; border-radius: 12px; border: 2px solid var(--accent); background: #0f172a; color: #ffffff; margin-bottom: 14px; }
     .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
@@ -366,68 +366,45 @@
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
       log('File size: ' + sizeMB + ' MB');
 
-      // Method 1: Upload directly to ntfy.sh (has full CORS support & hosts files up to 15 MB)
+      // Method 1: Upload directly to ntfy.sh (full CORS support, up to 15 MB)
       if (blob.size < 14.5 * 1024 * 1024) {
         try {
-          log('Trying primary relay...');
+          log('Uploading via ntfy relay...');
           const res = await fetch('https://ntfy.sh/' + topic, {
             method: 'PUT',
             headers: { 'Filename': filename },
             body: blob
           });
           if (res.ok) return true;
+          log('ntfy status: ' + res.status);
         } catch (e) {
-          log('Primary relay skipped: ' + e.message);
+          log('ntfy skipped: ' + e.message);
         }
       }
 
-      // Method 2: Upload to bashupload.com (supports CORS & up to 50 GB) + post link to ntfy.sh
+      // Method 2: Upload via corsproxy.io -> tmpfiles.org
       try {
-        log('Trying secondary relay...');
-        const res2 = await fetch('https://bashupload.com/' + encodeURIComponent(filename), {
-          method: 'PUT',
-          body: blob
-        });
-        if (res2.ok) {
-          const txt = await res2.text();
-          const match = txt.match(/https:\/\/bashupload\.com\/[^\s]+/);
-          if (match) {
-            const dlUrl = match[0] + '?download=1';
-            await fetch('https://ntfy.sh/' + topic, {
-              method: 'POST',
-              body: JSON.stringify({ url: dlUrl, name: filename })
-            });
-            return true;
-          }
-        }
-      } catch (e) {
-        log('Secondary relay skipped: ' + e.message);
-      }
-
-      // Method 3: Upload to file.io (CORS enabled) + post link to ntfy.sh
-      try {
-        log('Trying backup relay...');
+        log('Uploading via backup relay...');
         const fd = new FormData();
         fd.append('file', blob, filename);
-        const res3 = await fetch('https://file.io/?expires=1h', {
+        const res2 = await fetch('https://corsproxy.io/?' + encodeURIComponent('https://tmpfiles.org/api/v1/upload'), {
           method: 'POST',
           body: fd
         });
-        if (res3.ok) {
-          const data3 = await res3.json();
-          if (data3.link) {
-            await fetch('https://ntfy.sh/' + topic, {
-              method: 'POST',
-              body: JSON.stringify({ url: data3.link, name: filename })
-            });
-            return true;
-          }
+        if (res2.ok) {
+          const data2 = await res2.json();
+          const dlUrl = data2.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
+          await fetch('https://ntfy.sh/' + topic, {
+            method: 'POST',
+            body: JSON.stringify({ url: dlUrl, name: filename })
+          });
+          return true;
         }
       } catch (e) {
-        log('Backup relay skipped: ' + e.message);
+        log('Backup skipped: ' + e.message);
       }
 
-      throw new Error('Could not upload book (file may be too large or blocked by network). Tap "Save Copy to iPhone" below.');
+      throw new Error('Book is ' + sizeMB + ' MB (too large for free web relays). Tap "Save Copy to iPhone" below and send via send.djazz.se.');
     }
 
     processBtn.addEventListener('click', async () => {
