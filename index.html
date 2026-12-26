@@ -147,12 +147,30 @@
           return;
         }
         const lastMsg = JSON.parse(lines[lines.length - 1]);
-        if (lastMsg.attachment && lastMsg.attachment.url) {
-          status.textContent = 'Downloading "' + (lastMsg.attachment.name || 'book.kepub.epub') + '"...';
-          window.location.href = lastMsg.attachment.url;
+        const payload = JSON.parse(lastMsg.message);
+
+        // If the book was sent in chunks (for large files), reassemble on Kobo
+        if (payload.chunks && Array.isArray(payload.chunks)) {
+          status.textContent = 'Downloading "' + payload.name + '" (' + payload.chunks.length + ' parts)...';
+          const parts = [];
+          for (let i = 0; i < payload.chunks.length; i++) {
+            status.textContent = 'Downloading part ' + (i + 1) + ' of ' + payload.chunks.length + '...';
+            const cRes = await fetch(payload.chunks[i]);
+            if (!cRes.ok) throw new Error('Part ' + (i + 1) + ' failed to download.');
+            parts.push(await cRes.arrayBuffer());
+          }
+          const fullBlob = new Blob(parts, { type: 'application/epub+zip' });
+          const blobUrl = URL.createObjectURL(fullBlob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = payload.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          status.textContent = 'Download complete! Check My Books.';
           return;
         }
-        const payload = JSON.parse(lastMsg.message);
+
         status.textContent = 'Found "' + payload.name + '"! Starting download...';
         window.location.href = payload.url;
       } catch (err) {
@@ -417,74 +435,49 @@
         .replace(/overflow\s*:\s*hidden\s*;?/gi, '');
     }
 
+    // Upload via ntfy.sh in small 3.5 MB chunks (guaranteed CORS + bypasses Brave Shield & proxy blocks!)
     async function sendToRelay(blob, filename, code) {
       const topic = 'emilebc_kobo_' + code;
       const sizeMB = (blob.size / (1024 * 1024)).toFixed(1);
       log('Final file size: ' + sizeMB + ' MB');
 
-      // Method 1: Upload to tmpfiles.org directly (supports CORS & up to 100 MB)
-      try {
-        log('Uploading to relay server...');
-        const fd = new FormData();
-        fd.append('file', blob, filename);
-        const res = await fetch('https://tmpfiles.org/api/v1/upload', {
-          method: 'POST',
-          body: fd
+      const CHUNK_SIZE = 3.5 * 1024 * 1024; // 3.5 MB per chunk (well under ntfy.sh's 4-15 MB limit)
+      const totalChunks = Math.ceil(blob.size / CHUNK_SIZE);
+      const chunkUrls = [];
+
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(blob.size, start + CHUNK_SIZE);
+        const chunkBlob = blob.slice(start, end);
+        const partName = filename + '.part' + (i + 1);
+
+        log('Uploading part ' + (i + 1) + ' of ' + totalChunks + '...');
+        const res = await fetch('https://ntfy.sh/' + topic + '_p' + i, {
+          method: 'PUT',
+          headers: { 'Filename': partName },
+          body: chunkBlob
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.data && data.data.url) {
-            const dlUrl = data.data.url.replace('tmpfiles.org/', 'tmpfiles.org/dl/').replace('http://', 'https://');
-            await fetch('https://ntfy.sh/' + topic, {
-              method: 'POST',
-              body: JSON.stringify({ url: dlUrl, name: filename })
-            });
-            return true;
-          }
+        if (!res.ok) {
+          throw new Error('Part ' + (i + 1) + ' rejected (status ' + res.status + '). Try turning off Brave Shields for this page.');
         }
-      } catch (e) {
-        log('Primary upload note: ' + e.message);
+        const meta = await res.json();
+        if (!meta.attachment || !meta.attachment.url) {
+          throw new Error('Relay did not return attachment URL.');
+        }
+        chunkUrls.push(meta.attachment.url);
       }
 
-      // Method 2: Upload via ntfy.sh attachment if under 14 MB
-      if (blob.size < 14 * 1024 * 1024) {
-        try {
-          log('Trying secondary relay...');
-          const res2 = await fetch('https://ntfy.sh/' + topic, {
-            method: 'PUT',
-            headers: { 'Filename': filename },
-            body: blob
-          });
-          if (res2.ok) return true;
-        } catch (e2) {
-          log('Secondary note: ' + e2.message);
-        }
-      }
+      // If single chunk, send direct URL; if multiple chunks, send chunk list
+      const payload = totalChunks === 1
+        ? { url: chunkUrls[0], name: filename }
+        : { chunks: chunkUrls, name: filename };
 
-      // Method 3: Upload to uguu.se (CORS enabled, 128 MB limit, 3-hour retention)
-      try {
-        log('Trying backup relay...');
-        const fd3 = new FormData();
-        fd3.append('files[]', blob, filename);
-        const res3 = await fetch('https://uguu.se/upload', {
-          method: 'POST',
-          body: fd3
-        });
-        if (res3.ok) {
-          const data3 = await res3.json();
-          if (data3 && data3.files && data3.files[0] && data3.files[0].url) {
-            await fetch('https://ntfy.sh/' + topic, {
-              method: 'POST',
-              body: JSON.stringify({ url: data3.files[0].url, name: filename })
-            });
-            return true;
-          }
-        }
-      } catch (e3) {
-        log('Backup note: ' + e3.message);
-      }
-
-      throw new Error('Upload failed. Tap "Save Copy to iPhone" below and send via BookDrop.');
+      const indexRes = await fetch('https://ntfy.sh/' + topic, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      if (!indexRes.ok) throw new Error('Could not register 4-digit code.');
+      return true;
     }
 
     processBtn.addEventListener('click', async () => {
